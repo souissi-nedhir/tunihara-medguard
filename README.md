@@ -1,265 +1,407 @@
-# 🇹🇳 Tunihara-MedGuard — Track 5 (DS2 2026–2027)
+# Tunihara-MedGuard — Predictive CNAM Chronic-Care Medication Guard
 
-> Predictive CNAM Chronic-Care Medication Guard & Epidemiological Shortage Forecaster, construit sur le template officiel TuniSovereign-AI (section originale plus bas).
+[![Python 3.13](https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![Django 6.0](https://img.shields.io/badge/Django-6.0-092E20?logo=django&logoColor=white)](https://www.djangoproject.com/)
+[![GraphQL](https://img.shields.io/badge/Strawberry-GraphQL-E10098?logo=graphql&logoColor=white)](https://strawberry.rocks/)
+[![gRPC](https://img.shields.io/badge/gRPC-proto3-244C5A?logo=google&logoColor=white)](https://grpc.io/)
+[![LangGraph](https://img.shields.io/badge/LangGraph-Cyclic_Agent-1C3C3C)](https://langchain-ai.github.io/langgraph/)
+[![FastMCP](https://img.shields.io/badge/MCP-FastMCP_1.30-6E56CF)](https://modelcontextprotocol.io/)
+[![Solidity](https://img.shields.io/badge/Solidity-0.8.20_%7C_Foundry-363636?logo=solidity&logoColor=white)](https://book.getfoundry.sh/)
+[![Streamlit](https://img.shields.io/badge/Streamlit-Command_Center-FF4B4B?logo=streamlit&logoColor=white)](https://streamlit.io/)
+[![Tests](https://img.shields.io/badge/Tests-173_Passing-2EA043)](#testing--validation)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-## ▶️ Lancer le projet
+**Tunihara-MedGuard** is a multi-protocol, AI-agentic, and blockchain-anchored healthcare logistics platform engineered to prevent chronic-care medication stockouts across Tunisian **CNAM** (*Caisse Nationale d'Assurance Maladie*) polyclinics, regional hospitals, and basic health centers.
 
-1. `cp .env.example .env`, puis remplacer chaque `change-me` (clé Django, mot de passe Postgres, `DEMO_USER_PASSWORD`, `CNAM_ID_PEPPER`).
-2. `docker compose up --build` : lance les 8 services (voir le tableau ci-dessous).
-3. `docker compose exec web python manage.py seed_medguard` : 12 cliniques, 8 médicaments chroniques, 96 stocks, 60 patients, 1 utilisateur de démo par rôle (`pharmacien_tunis`, `auditeur_sfax`, `admin_national`, `agent_service`, mot de passe = `DEMO_USER_PASSWORD`).
-4. Tests : `docker compose exec web pytest -q` (40 tests).
-5. API : importer `docs/postman/tunihara-medguard.postman_collection.json` dans Postman ou Bruno.
-
-### Services et adresses
-
-| Service | Adresse | Rôle |
-|---|---|---|
-| `web` | http://localhost:8000 | Django : API REST `/api/v1/`, JWT `/api/auth/`, admin `/admin/` |
-| `web` | http://localhost:8000/graphql/ | API GraphQL imbriquée (T01), token JWT obligatoire |
-| `web` | http://localhost:8000/events/ | flux temps réel SSE des alertes, décisions de l'agent et reçus (T02) |
-| `dashboard` | http://localhost:8501 | centre de pilotage Streamlit (T03), connexion avec un compte de démo |
-| `db` | localhost:**5433** | PostgreSQL 16 (port 5433 côté PC, pour éviter un conflit avec un PostgreSQL déjà installé) |
-| `redis` | localhost:6379 | boîte aux lettres du temps réel et file d'attente de Celery |
-| `celery-worker` / `celery-beat` | — | travail en arrière-plan : audit horaire des stocks à moins de 5 jours (T02) |
-| `anvil-blockchain` | http://localhost:8545 | blockchain locale (chain ID 31337) |
-| `n8n-boundary` | http://localhost:5678 | automatisation des alertes |
-
-## ✅ État Week 1 (17 novembre 2026)
-
-| Étape | État | Preuve |
-|---|---|---|
-| Socle Django 6 + Docker Compose (Python 3.13, dépendances verrouillées) | ✅ | `docs/week1/preuves/01-docker-compose-ps.txt` |
-| 11 modèles Track 5 (TextChoices, index Meta, contraintes) + admin + données de démo | ✅ | `docs/uml/class-diagram.md` |
-| UML classes et séquence | ✅ (Mermaid) | `docs/uml/` |
-| JWT register / login / refresh / me, claims rôle-gouvernorat-clinique-wallet, 3 permissions par rôle | ✅ | `docs/week1/preuves/03-appels-api.txt` |
-| API REST `/api/v1/` : 8 ressources, filtres, pagination, validation, codes 201/400/401/403/405/409 | ✅ | `docs/week1/preuves/03-appels-api.txt` |
-| 24 tests pytest | ✅ | `docs/week1/preuves/02-pytest.txt` |
-| GraphQL Strawberry + DataLoader (T01) | ✅ 27/11 | `backend/tunisovereign_core/tests/test_graphql.py` (test anti-N+1 : 4 requêtes SQL pour 12 cliniques) |
-| Service gRPC proto3 Track 5 + simulateur | ⏳ jeudi 19/11 | — |
-
-### Écarts corrigés par rapport au template
-
-- `Dockerfile` en Python 3.11 alors que Django 6 exige ≥ 3.12 → Python 3.13.
-- `requirements.txt` sans versions : `mcp>=1.1.0` installait la 2.x, où `mcp.server.fastmcp` n'existe plus → versions verrouillées (`mcp` 1.30.0).
-- Aucun projet Django (`manage.py`, `settings`, `urls`) → créé ; secrets lus depuis `.env` (plus de `.env.example` dans la compose).
-- Agent, client Web3 et schéma GraphQL du template simulés (pas de LangGraph, `tx_hash` fabriqué, données GraphQL en dur) → remplacés aux semaines 1 à 3.
-
-## ✅ Travail de P1 — GraphQL, temps réel et dashboard (T01 à T03)
-
-| Tâche | Ce qui est fait | Comment le tester |
-|---|---|---|
-| **T01** GraphQL | `/graphql/` : clinique → stocks → médicament, et clinique → alertes → agent → reçu blockchain / transfert, en une seule requête. Optimiseur anti-N+1 (4 requêtes SQL pour 12 cliniques et 96 stocks). Même JWT et mêmes rôles que le REST ; les patients ne sont pas exposés. | Ouvrir http://localhost:8000/graphql/ (sans token, la requête est refusée) ; avec Bruno ou Postman, faire le login puis envoyer une requête GraphQL. |
-| **T02** Temps réel | Chaque nouvelle alerte, décision de l'agent ou preuve blockchain est poussée sur `/events/` au format `{"type": "anomaly" \| "agent" \| "receipt", "id": ...}`. Celery vérifie toutes les heures les stocks à moins de 5 jours. | Ouvrir http://localhost:8000/events/ dans un navigateur, puis créer une alerte dans l'admin : elle apparaît immédiatement. |
-| **T03** Dashboard | http://localhost:8501 : connexion JWT, carte des gouvernorats, stocks par clinique, alertes ML, inspecteur de l'agent, vérificateur de `tx_hash` sur Anvil, mise à jour automatique. | Se connecter avec `auditeur_sfax` (tout est visible) ou `pharmacien_tunis` (les alertes sont réservées). |
-
-Fichiers principaux : `backend/tunisovereign_core/schema_graphql.py`, `graphql_view.py`, `events.py`, `tasks.py`, `config/asgi.py`, `config/celery.py`, `dashboard/streamlit_command_center.py`. Chaque fichier commence par un commentaire en français qui explique son rôle.
+It combines **HMAC-authenticated gRPC dispensation telemetry**, **hybrid statistical + unsupervised ML surge and stockout detection**, a **stateful cyclic LangGraph + FastMCP agent** that plans quota-compliant inter-clinic stock transfers, **privacy-preserving salted SHA-256 commitments anchored on a Solidity smart contract**, a **real-time SSE + GraphQL Streamlit geospatial cockpit**, and **self-hosted n8n boundary workflows**.
 
 ---
 
-# 🇹🇳 TuniSovereign-AI: Multi-Protocol Django 6, Agentic Swarms, MCP & Zero-Knowledge Blockchain Starter Template
+## Table of Contents
 
-> **Official DS2 Capstone Starter Template (Academic Year 2026–2027)**  
-> **Course:** *AI Engineering and Software Architecture in the Era of AI and AI Agents*  
-> **Target Audience:** 3rd Year Licence in Business Intelligence (`3-BI`) & Business Information Systems (`3-BIS`)  
-> **Institution:** Higher Institute of Management of Tunis (**ISG Tunis**) — University of Tunis  
-> **Prepared by:** Chaouki Bayoudhi  
-> **Core Stack:** Python 3.11+ · Django 6 · DRF · Strawberry GraphQL · gRPC (`proto3`) · IsolationForest · FastMCP · LangGraph · Solidity (`Foundry Anvil`) · Web3.py · n8n · Streamlit
+- [Problem Statement & Objectives](#problem-statement--objectives)
+- [Key Features](#key-features)
+- [System Architecture](#system-architecture)
+- [Technology Stack](#technology-stack)
+- [Core Components & Data Flow](#core-components--data-flow)
+- [ML Anomaly Detection Benchmark](#ml-anomaly-detection-benchmark)
+- [Project Structure](#project-structure)
+- [Getting Started](#getting-started)
+- [API & Protocol Endpoints](#api--protocol-endpoints)
+- [Testing & Validation](#testing--validation)
+- [Security & Privacy Model](#security--privacy-model)
+- [Contributors & Academic Context](#contributors--academic-context)
+- [License](#license)
 
-## 📅 Key Academic Dates (DS2 2026–2027)
+---
 
-| Milestone | Date & Time | Details |
-| :--- | :--- | :--- |
-| **Project Kickoff** | **Tuesday, November 10, 2026** | Start of the 4-Week Engineering Schedule |
-| **Final Submission Deadline** | **Tuesday, December 8, 2026 at 23:59 (Tunis Time)** | Submit single `.zip` or `.rar` archive to `homework.isg@gmail.com` |
-| **In-Class Oral Defenses** | **Wednesday, Dec 9 – Friday, Dec 11, 2026** | Live code walkthrough, parameter modification & individual Q&A |
+## Problem Statement & Objectives
 
-## 🏗️ System Architecture Overview
+Patients living with chronic conditions in Tunisia (diabetes, hypertension, cardiovascular disease, oncology, and chronic respiratory illness) rely on uninterrupted access to CNAM-subsidized medications across 24 governorates. In practice, regional healthcare networks face four recurring operational challenges:
 
-**TuniSovereign-AI** is a 6-layer service-oriented and agentic reference architecture designed for Tunisian public-interest infrastructure across interior and coastal governorates (*Kasserine, Sidi Bouzid, Gafsa, Kairouan, Tozeur, Sfax, Béja*).
+1. **Delayed stockout visibility:** Regional hospitals and interior clinics often discover imminent shortages only after shelves are depleted, while neighboring facilities hold transferable surplus.
+2. **Distinguishing true epidemiological surges from abuse:** Seasonal demand spikes (e.g., winter respiratory surges or Ramadan schedule shifts) look superficially similar to localized hoarding or cross-clinic duplicate prescriptions unless analyzed across clinics and rolling baselines.
+3. **Quota & safety compliance in emergency transfers:** Inter-clinic reallocations must respect daily CNAM quota limits and preserve a safety buffer at donor clinics without relying on hallucination-prone free-form LLM arithmetic.
+4. **Medical data confidentiality during audit:** National auditors require tamper-evident proof that emergency transfers complied with CNAM quotas, yet patient identities, diagnoses, and sensitive clinical details must never be exposed on-chain or over external notification webhooks.
 
-```text
-+---------------------------------------------------------------------------------------------------+
-|                   LAYER 6: PROGRAMMATIC COMMAND CENTER & BOUNDARY AUTOMATION                      |
-|     Streamlit + Plotly Geospatial Cockpit (Port 8501)  |  n8n Boundary Webhook Workflows (5678)   |
-+-------------------------------------------+-------------------------------------------------------+
-                                            |
-                    REST (JSON) / Strawberry GraphQL (/graphql/) / WebSockets
-                                            v
-+---------------------------------------------------------------------------------------------------+
-|                 LAYER 1: MULTI-PROTOCOL DJANGO 6 CORE & CUSTOM JWT RBAC GATEWAY                   |
-|  - StakeholderUser (4 Roles: COOP_MEMBER, REGIONAL_AUDITOR, NATIONAL_ADMIN, AGENT_SERVICE)        |
-|  - DRF ViewSets + Custom SimpleJWT Claims (role, governorate, wallet_address)                     |
-|  - Strawberry GraphQL Schema + DataLoader Batching (Zero N+1 SQL Queries)                         |
-|  - gRPC Binary Servicer (proto3 on Port 50051) <--- Tunisian Diurnal Sensor Simulator (HMAC-SHA)  |
-+-------------------+-----------------------------------+-------------------------------------------+
-                    |                                   |
-                    v                                   v
-+---------------------------------------+   +-------------------------------------------------------+
-| LAYER 2: DUAL ML ANOMALY & FORECAST   |   | LAYER 3 & 4: STATEFUL LANGGRAPH AGENT + FASTMCP       |
-| - IsolationForest + Rolling Z-Score   |   | - Cyclic StateGraph (Intake -> Anomaly -> MCP Tool    |
-| - Diurnal Semi-Arid / Cold-Chain Sim  |   |   -> Policy Self-Correction Gate -> ZK Prover)        |
-| - Precision / Recall / F1 Harness     |   | - FastMCP Server (@mcp.resource & @mcp.tool)          |
-+---------------------------------------+   | - 3 Modular Skills (Darja NLP, Anomaly, ZK Web3)      |
-                                            +---------------------------+---------------------------+
-                                                                        |
-                                                       Web3.py + Salted SHA-256 Witness
-                                                                        v
-+---------------------------------------------------------------------------------------------------+
-|              LAYER 5: ZERO-KNOWLEDGE PRIVACY COMMITMENTS & SOLIDITY SMART CONTRACT                |
-|  TuniSovereignLedger.sol on Local Foundry Anvil (Port 8545, ChainID 31337) or Polygon Amoy        |
-|  Verifies: approved_units <= max_quota on-chain without exposing private citizen/plot coordinates |
-+---------------------------------------------------------------------------------------------------+
+**Tunihara-MedGuard** solves this end-to-end by streaming real-time clinic dispensations into an automated detection, quota-verified rebalancing, cryptographic commitment, and real-time operational monitoring pipeline.
+
+---
+
+## Key Features
+
+- **Multi-Protocol Django 6 Core (`REST` + `GraphQL` + `gRPC` + `SSE`):**
+  - Custom `StakeholderUser` RBAC with 4 roles (`CLINIC_PHARMACIST`, `REGIONAL_AUDITOR`, `NATIONAL_ADMIN`, `AGENT_SERVICE`) embedded directly in SimpleJWT claims (`role`, `governorate`, `clinic_code`, `wallet_address`).
+  - **DRF REST API (`/api/v1/`)** with row-locked atomic dispensations, role-scoped querysets, transfer approvals, and Tunisian Darja/French pharmacist shortage intake (`/api/v1/darja-intent/`).
+  - **Zero-N+1 Strawberry GraphQL (`/graphql/`)** powered by `DjangoOptimizerExtension`, resolving deep clinic → stock → anomaly → agent execution → transfer/receipt hierarchies in a constant SQL query count while hiding patient records.
+  - **Real-Time Server-Sent Events (`/events/`)** over Daphne ASGI + Channels Redis, pushing post-commit event notifications with 15-second heartbeats.
+- **High-Throughput gRPC Telemetry & Realistic Tunisian Simulator:**
+  - Contract-first `proto3` `MedGuardService` (`StreamDispensation` client-streaming & `EvaluateClinicShortage` unary RPC) protected by constant-time `HMAC-SHA256` packet verification.
+  - Reproducible 120-day multi-governorate simulator modeling diurnal clinic hours, Friday/Sunday schedules, winter flu surges, Ramadan shifts, and labeled ground-truth anomalies.
+- **Hybrid ML Anomaly Detection & Forecasting (`F1 = 0.85`):**
+  - Combines weekday-deseasonalized 14-day rolling Z-scores (with Poisson variance floor and robust outlier exclusion), `< 5-day` stock runway checks, rapid duplicate-dispensation detection, governorate-wide epidemic correlation, and a 7-feature `IsolationForest` second opinion.
+- **Cyclic `LangGraph` Agent + `CNAMQuotaMCP` Server:**
+  - Dedicated **FastMCP** server (`http://mcp:8001/mcp`, Streamable HTTP) exposing 3 resources, 3 deterministic allocation/quota tools, and 1 triage prompt backed directly by PostgreSQL.
+  - 9-node **LangGraph** state machine persisted via `AsyncPostgresSaver`, featuring a cyclic **`policy_gate -> replan -> policy_gate`** self-correction loop that automatically caps proposed transfers at CNAM maximum quotas, plus resilient LLM fallback (`Groq` → `Ollama` → deterministic offline mode).
+- **Privacy-Preserving Solidity Settlement (`MedGuardTransferLedger.sol`):**
+  - Anchors 256-bit CSPRNG salted SHA-256 commitments on local **Foundry Anvil** via signed `Web3.py` transactions, enforcing `quantity <= maxQuota` and anti-replay guarantees on-chain with **zero cleartext medical or patient data**.
+- **Geospatial Command Center & `n8n` Boundary Automation:**
+  - 4-panel **Streamlit + Plotly** cockpit (`:8501`) with live SSE auto-refresh, governorate risk map, clinic runway charts, AI agent trace inspector, and direct EVM transaction receipt verifier.
+  - Self-hosted **n8n** workflows (`:5678`) handling scheduled daily CNAM critical-stock audits and sanitized outbound critical/on-chain alerts (with gated Telegram bot delivery).
+
+---
+
+## System Architecture
+
+```mermaid
+flowchart TB
+    subgraph L6["Layer 6 — Geospatial Command Center & Boundary Automation"]
+        DASH["Streamlit + Plotly Cockpit (:8501)<br/>Map · Runways · Agent Trace · Chain Verifier"]
+        N8N["Self-Hosted n8n (:5678)<br/>Inbound 06:00 Audit Cron · Outbound Alerts"]
+    end
+
+    subgraph L1["Layer 1 — Multi-Protocol Django 6 Core & RBAC Gateway (:8000)"]
+        REST["DRF REST API (/api/v1/) & JWT (/api/auth/)"]
+        GQL["Strawberry GraphQL (/graphql/)<br/>DjangoOptimizerExtension (Zero N+1)"]
+        SSE["Daphne ASGI SSE (/events/)<br/>Post-Commit Redis Pub/Sub"]
+        CEL["Celery Worker & Beat<br/>Hourly Critical-Stock Audit"]
+    end
+
+    subgraph L2["Layer 2 — Binary Telemetry & Simulation"]
+        SIM["Tunisian Clinic Simulator<br/>Diurnal · Ramadan · Flu · Labeled Spikes"]
+        GRPC["gRPC MedGuardService (:50051)<br/>proto3 · HMAC-SHA256 · select_for_update"]
+    end
+
+    subgraph L3["Layer 3 — Hybrid ML Anomaly & Forecast Engine"]
+        ML["14d Seasonality Z-Score + Poisson Floor<br/>Runway (< 5d) + Duplicate Check + IsolationForest"]
+    end
+
+    subgraph L4["Layer 4 — Stateful Agentic Orchestration & MCP"]
+        AG["LangGraph 9-Node Cyclic StateGraph<br/>AsyncPostgresSaver · Quota Self-Correction Loop"]
+        SK["3 Modular Track 5 Skills<br/>SurgeForecaster · DuplicateRx · ZKProver"]
+        MCP["CNAMQuotaMCP Server (:8001)<br/>FastMCP Streamable HTTP · 3 Resources · 3 Tools"]
+    end
+
+    subgraph L5["Layer 5 — Privacy Commitments & Smart Contract"]
+        WEB3["Web3.py Settlement Client<br/>Salted SHA-256 Commitment + Calldata Sanitizer"]
+        SOL["MedGuardTransferLedger.sol<br/>Foundry Anvil EVM (:8545, ChainID 31337)"]
+    end
+
+    DB[("PostgreSQL 16 (:5433->5432)<br/>11 Domain Models + LangGraph Checkpoints")]
+    RED[("Redis 7 (:6379)<br/>Channels Layer + Celery Broker")]
+
+    SIM -- "HTTP/2 Binary Stream" --> GRPC
+    GRPC -- "Atomic ORM Writes" --> DB
+    GRPC -- "Batch Keys Hook" --> ML
+    REST -- "Post-Commit Signal" --> ML
+    ML -- "CRITICAL Anomaly" --> AG
+    REST -- "POST /darja-intent/" --> AG
+    AG <--> MCP
+    MCP --> DB
+    AG --> SK
+    AG -- "TransferOrder + Commitment C" --> WEB3
+    WEB3 -- "Signed Tx anchorTransfer()" --> SOL
+    WEB3 -- "OnChainZKReceipt" --> DB
+    DB -- "post_save on_commit" --> RED
+    CEL <--> RED
+    RED --> SSE
+    SSE -- "Live Event Push" --> DASH
+    DASH -- "JWT GraphQL & REST" --> GQL
+    DASH -- "eth_getTransactionReceipt" --> SOL
+    N8N -- "X-N8N-Token POST /n8n/inbound/" --> REST
+    DB -- "Sanitized Webhook" --> N8N
 ```
 
-## 📂 Repository Structure
+> For a deep dive into protocol trade-offs, mathematical formulations, LangGraph node routing, and cryptographic commitment design, see **[`docs/architecture.md`](docs/architecture.md)**.
+
+### UML Domain & Sequence Models
+
+| Domain Class Diagram (11 Models) | End-to-End Shortage → On-Chain Settlement Sequence |
+| :---: | :---: |
+| ![UML Class Diagram](docs/uml/class-diagram.png) | ![UML Sequence Diagram](docs/uml/sequence-diagram.png) |
+| Source: [`docs/uml/class-diagram.md`](docs/uml/class-diagram.md) | Source: [`docs/uml/sequence-diagram.md`](docs/uml/sequence-diagram.md) |
+
+---
+
+## Technology Stack
+
+| Category | Technologies & Libraries |
+| :--- | :--- |
+| **Core Backend & APIs** | Python 3.13, Django 6.0, Django REST Framework 3.18, SimpleJWT, `django-filter`, Strawberry GraphQL + `strawberry-graphql-django` |
+| **Real-Time & Async** | Daphne 4.2 (ASGI), Django Channels + `channels-redis`, Celery 5.7 (Worker & Beat), Redis 7 |
+| **Binary Telemetry** | gRPC (`grpcio` & `grpcio-tools` 1.85), Protocol Buffers (`proto3`), `HMAC-SHA256` |
+| **Machine Learning** | Scikit-Learn 1.9 (`IsolationForest`), NumPy 2.5, Pandas 3.1 |
+| **Agentic AI & MCP** | LangGraph 1.2 (`StateGraph`), `langgraph-checkpoint-postgres` (`AsyncPostgresSaver`), Official Python `mcp` SDK 1.30 (`FastMCP` Streamable HTTP), `langchain-groq`, `langchain-ollama`, Pydantic v2 |
+| **Blockchain & Privacy** | Solidity `^0.8.20`, Foundry (`forge` & `anvil`), `web3.py` 8.0, `py-solc-x`, CSPRNG Salted SHA-256 Commitments |
+| **Cockpit & Automation** | Streamlit 1.67, Plotly 7.1, `httpx` + `httpx-sse`, Self-Hosted `n8n` 2.48 |
+| **Database & DevOps** | PostgreSQL 16 (`psycopg` 3.3), Docker & Docker Compose (10 services), `pytest` + `pytest-django`, Postman / Bruno |
+
+---
+
+## Core Components & Data Flow
+
+1. **Telemetry Ingestion (`grpc_service/` & `protos/tunihara.proto`):** Clinics stream `DispensationPacket` messages containing clinic code, medication code, dispensed units, ISO timestamp, and HMAC-SHA256 signature (zero patient identifiers). Validated packets atomically decrement `MedicationStock` using `select_for_update()` and append `DispensationEvent` rows.
+2. **Anomaly & Shortage Triage (`backend/tunisovereign_core/ml/` & `ml_anomaly.py`):** At the end of each gRPC stream (or REST dispensation commit), touched `(clinic, medication, day)` tuples are scored. When `CRITICAL` events are detected (`EPIDEMIC_SURGE`, `HOARDING`, `DUPLICATE_PRESCRIPTION`, or `STOCKOUT_RISK` with `< 5` days runway), `grpc_service/agent_bridge.py` selects the highest-priority shortage and invokes the LangGraph agent once per anomaly, returning `agent_thread_id` in `IngestAck`.
+3. **MCP-Grounded Cyclic Planning (`mcp_server/cnam_quota_mcp.py` & `agent/graph.py`):** The agent queries `CNAMQuotaMCP` over HTTP for receiver stock, governorate quota policy, and donor clinics holding surplus above a 14-day safety buffer. If `compute_transfer_allocation` recommends more units than `max_quota_units` (`7 × daily_quota_limit`), `policy_gate` routes to `replan`, capping the transfer and re-verifying via `check_cnam_quota` before proceeding.
+4. **Salted Commitment & On-Chain Anchoring (`agent/skills/medguard_skills.py` & `contracts/`):** `ZKPatientEligibilityProverSkill` computes a salted SHA-256 commitment over eligible pseudonymized CNAM patient hashes and transfer parameters. `contracts/ledger_client.py` strips all medical metadata, signs `MedGuardTransferLedger.anchorTransfer(...)` against Foundry Anvil, verifies the `TransferAnchored` receipt log, and stores `OnChainZKReceipt`.
+5. **Live Broadcast & Visualization (`events.py`, `n8n_boundary.py`, `dashboard/`):** PostgreSQL `on_commit` hooks publish lightweight event IDs to `/events/` (triggering instant Streamlit UI updates) and dispatch sanitized JSON alerts to `n8n`.
+
+---
+
+## ML Anomaly Detection Benchmark
+
+Reproducible evaluation generated via `python manage.py evaluate_detector` over a 120-day scenario (`12 clinics × 8 chronic medications = 9,504 evaluated clinic-days`, `68` ground-truth anomalies across winter flu and Ramadan seasonality, seed `42`):
+
+| Detector Variant | Precision | Recall | F1-Score | TP | FP | FN |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| Rolling 14-Day Z-Score Only ($Z > 3\sigma$) | 0.73 | 0.69 | **0.71** | 47 | 17 | 21 |
+| Unsupervised `IsolationForest` (`contamination=0.01`) | 0.54 | 0.76 | **0.63** | 52 | 44 | 16 |
+| **Full Hybrid MedGuard Detector (Production)** | **0.75** | **0.99** | **0.85** | **67** | **22** | **1** |
+
+**Per-Category Breakdown (Full Hybrid Detector):**
+- **Epidemic Surge (`EPIDEMIC_SURGE`):** Precision `1.00` · Recall `0.96` · **F1 `0.98`**
+- **Duplicate Prescription (`DUPLICATE_PRESCRIPTION`):** Precision `0.88` · Recall `1.00` · **F1 `0.93`**
+- **Stockout Risk (`STOCKOUT_RISK`, runway < 5 days):** Precision `0.77` · Recall `1.00` · **F1 `0.87`**
+- **Localized Hoarding (`HOARDING`):** Precision `0.51` · Recall `1.00` · **F1 `0.68`**
+- **Generalization Check (Unseen Random Seeds):** **F1 `0.85`** (seed `7`) and **F1 `0.83`** (seed `2027`).
+
+<p align="center">
+  <img src="docs/metrics/confusion_detecteur_complet.svg" alt="Hybrid Detector Confusion Matrix" width="620" />
+</p>
+
+Full evaluation report and sensitivity tables: **[`docs/metrics/ml_report.md`](docs/metrics/ml_report.md)** · Raw metrics: **[`docs/metrics/metrics.json`](docs/metrics/metrics.json)**.
+
+---
+
+## Project Structure
 
 ```text
-tunisovereign_ds2_starter_template/
+tunihara-medguard/
+├── agent/                              # Layer 4: Stateful LangGraph agent & modular skills
+│   ├── graph.py                        # 9-node cyclic StateGraph + AsyncPostgresSaver checkpointer
+│   ├── llm.py                          # Groq / Ollama / deterministic offline LLM provider selector
+│   ├── mcp_client.py                   # Streamable-HTTP & in-memory FastMCP client wrapper
+│   ├── skills/                         # BaseAgentSkill + Surge, DuplicateRx & Salted ZK Prover skills
+│   └── tests/                          # Cyclic replanning, Postgres checkpoint & Darja intent tests
 ├── backend/
-│   └── tunisovereign_core/
-│       ├── models.py                      # 7 core Django 6 ORM models & custom StakeholderUser
-│       ├── api_rest.py                    # DRF ViewSets, custom SimpleJWT claims & Darja webhook
-│       ├── schema_graphql.py              # Strawberry GraphQL schema with DataLoader batching
-│       └── ml_anomaly.py                  # IsolationForest + Rolling Z-Score & Precision/Recall/F1 harness
-├── protos/
-│   └── tunisovereign.proto                # Contract-first Protocol Buffers (proto3) specification
-├── grpc_service/
-│   └── server.py                          # Binary gRPC server (StreamTelemetry & TriggerUrgentAudit)
-├── simulator/
-│   └── tunisian_simulator.py              # Multi-governorate diurnal telemetry & anomaly stream generator
-├── mcp_server/
-│   └── tunisovereign_mcp.py               # Official Python FastMCP server (@mcp.resource & @mcp.tool)
-├── agent/
-│   ├── langgraph_agent.py                 # 5-node stateful LangGraph StateGraph orchestration loop
-│   └── skills/
-│       └── tunisovereign_skills.py        # 3 modular skills: DarjaDialectParser, TelemetryAnomaly, ZKSettlement
-├── contracts/
-│   ├── TuniSovereignLedger.sol            # Solidity ^0.8.20 smart contract enforcing quota compliance
-│   └── web3_zk_client.py                  # Web3.py client & salted zero-knowledge commitment prover
-├── workflows/
-│   └── tunisovereign_n8n_boundary_workflow.json  # Ready-to-import n8n webhook & alert workflow
+│   ├── tunisovereign_core/             # Layer 1 & 3: Django 6 multi-protocol core & ML engine
+│   │   ├── models.py                   # 11 CNAM models, TextChoices, indexes & CheckConstraints
+│   │   ├── security.py                 # Custom SimpleJWT claims & 3 role-based permission classes
+│   │   ├── api_rest.py                 # DRF ViewSets, atomic dispensation, approvals & Darja webhook
+│   │   ├── schema_graphql.py           # Strawberry GraphQL schema + DjangoOptimizerExtension
+│   │   ├── events.py                   # Post-commit Redis publisher & ASGI SSE consumer (/events/)
+│   │   ├── tasks.py                    # Celery periodic critical-stock audit (< 5-day runway)
+│   │   ├── ml_anomaly.py               # ORM feature loader, cached IsolationForest & gRPC batch hook
+│   │   ├── ml/                         # Feature engineering, hybrid classifier & P/R/F1 harness
+│   │   ├── n8n_boundary.py             # Token-guarded inbound audit & sanitized outbound webhooks
+│   │   ├── management/commands/        # seed_medguard, detect_anomalies, evaluate_detector
+│   │   └── tests/                      # REST, GraphQL anti-N+1, SSE/Celery, RBAC, Web3 & n8n tests
+│   ├── tests_grpc/                     # gRPC HMAC ingestion & full gRPC -> ML -> LangGraph chain tests
+│   └── tests_ml/                       # Scenario reproducibility, detector thresholds & F1 tests
+├── config/                             # Django 6 settings, Daphne ASGI router, Celery app & URLs
+├── contracts/                          # Layer 5: Solidity smart contract & Web3 settlement client
+│   ├── MedGuardTransferLedger.sol      # Quota-enforcing, replay-protected transfer commitment ledger
+│   ├── abi/MedGuardTransferLedger.json # Compiled contract ABI & bytecode artifact
+│   ├── deploy_anvil.py                 # Deterministic deployment script for Foundry Anvil
+│   ├── ledger_client.py                # Canonical salted SHA-256 commitment & Web3 transaction client
+│   └── test/MedGuardTransferLedger.t.sol # Foundry Solidity test suite
 ├── dashboard/
-│   └── streamlit_command_center.py        # Interactive Streamlit + Plotly Command-Center Dashboard
-├── docker-compose.yml                     # Full containerized stack (Postgres 16, Redis 7, Anvil, n8n, UI)
-├── Dockerfile                             # Python 3.11 container image definition
-├── requirements.txt                       # Python dependencies anchored on Django >= 6.0
-├── .env.example                           # Environment template for Django, Postgres, Groq/Ollama & Web3
-└── LICENSE                                # MIT License
+│   └── streamlit_command_center.py     # Layer 6: 4-panel Streamlit + Plotly cockpit with live SSE
+├── docs/
+│   ├── architecture.md                 # Architectural deep dive, protocol matrices & design rationale
+│   ├── metrics/                        # ML evaluation report, JSON metrics & confusion matrix SVGs
+│   ├── postman/                        # Postman / Bruno REST API collection
+│   └── uml/                            # Mermaid & PNG UML Class and Sequence diagrams
+├── grpc_service/                       # Layer 2: Multi-threaded proto3 MedGuardService & agent bridge
+├── mcp_server/                         # Layer 4: CNAMQuotaMCP FastMCP server (Streamable HTTP :8001)
+├── protos/tunihara.proto               # Contract-first Protocol Buffers (proto3) schema
+├── scripts/gen_proto.py                # Cross-platform gRPC Python stub generator
+├── simulator/                          # Reproducible 120-day Tunisian clinic simulator & minimal client
+├── workflows/                          # Ready-to-import n8n inbound audit & outbound alert workflows
+├── .env.example                        # Safe environment template (no real secrets)
+├── docker-compose.yml                  # Complete 10-service containerized orchestration
+├── Dockerfile                          # Python 3.13 slim image shared across app microservices
+├── foundry.toml                        # Foundry compiler & Solidity test configuration
+├── requirements.in / requirements.txt  # Direct and locked Python 3.13 dependencies
+└── manage.py / pytest.ini
 ```
 
-## 🚀 Quickstart Guide
+---
 
-### Option A: Containerized Stack with Docker Compose
+## Getting Started
 
-1. **Copy the environment template:**
-   ```bash
-   cp .env.example .env
-   ```
+### Prerequisites
 
-2. **Build and launch all services (PostgreSQL 16, Redis 7, Foundry Anvil EVM, n8n, and Streamlit Cockpit):**
-   ```bash
-   docker compose up --build
-   ```
+- **Docker** (v24+) and **Docker Compose** v2 (recommended — runs all 10 services out of the box)
+- *(Optional, for host-only execution)* Python 3.13+, PostgreSQL 16, Redis 7, and [Foundry](https://book.getfoundry.sh/) (`anvil`, `forge`)
+- *(Optional, for live LLM rationales)* A free [Groq API key](https://console.groq.com/) or local [Ollama](https://ollama.com/) (`qwen3:8b`). Setting `LLM_PROVIDER=none` runs the entire stack offline using deterministic fallback rules.
 
-3. **Access running endpoints:**
-   - **Streamlit Command Center:** `http://localhost:8501`
-   - **Foundry Anvil Local EVM RPC:** `http://localhost:8545` (`ChainID: 31337`)
-   - **n8n Boundary Workflow Editor:** `http://localhost:5678`
+### 1. Environment Configuration
 
-### Option B: Local Python Virtual Environment (Step-by-Step Verification)
+Copy `.env.example` to `.env` and replace every `change-me` placeholder with strong random strings:
 
-1. **Create and activate a virtual environment:**
-   ```bash
-   python3 -m venv .venv
-   source .venv/bin/activate
-   pip install -r requirements.txt
-   ```
-
-2. **Compile the Protocol Buffers (`proto3`) schema into Python gRPC stubs:**
-   ```bash
-   python -m grpc_tools.protoc \
-     -I./protos \
-     --python_out=./grpc_service \
-     --grpc_python_out=./grpc_service \
-     ./protos/tunisovereign.proto
-   ```
-
-3. **Run the Tunisian Governorate Telemetry Simulator:**
-   ```bash
-   python simulator/tunisian_simulator.py
-   ```
-
-4. **Run the `IsolationForest` ML Anomaly Benchmark (`Precision`, `Recall`, `F1-Score`):**
-   ```bash
-   python backend/tunisovereign_core/ml_anomaly.py
-   ```
-   *Sample Output:*
-   ```text
-   ML Anomaly Evaluation Metrics: {'samples': 500, 'injected_anomalies': 40, 'detected_anomalies': 40, 'precision': 0.875, 'recall': 0.875, 'f1_score': 0.875}
-   ```
-
-5. **Execute the End-to-End Stateful `LangGraph` Agent + `FastMCP` + ZK Blockchain Settlement Loop:**
-   ```bash
-   python agent/langgraph_agent.py
-   ```
-   *Sample Output:*
-   ```text
-   [TuniSovereign-AI Agent | Thread ds2-kasserine-2026-001] Parsed Darja request for Kasserine (Node KAS-SBEITLA-PLOT-04). Anomaly status: CRITICAL (confidence=0.841). MCP approved 3200.0 units (<= 4200.0 max quota). Anchored ZK Commitment 0x7b98ec43b497351b... in Tx 0x3f8a901c2d4e6f8a...
-   ```
-
-6. **Launch the Interactive Command-Center Cockpit:**
-   ```bash
-   streamlit run dashboard/streamlit_command_center.py
-   ```
-
-## 🌍 The 8 Tunisian National Impact Tracks
-
-Every student group (4 students) implements the unified 6-layer **Django 6** architecture applied to **Track 01 (Default Flagship)** or one of the 8 Tunisian National Impact Tracks:
-
-| Track | Code Name | Tunisian Socio-Economic Domain & Core Mission |
-| :---: | :--- | :--- |
-| **Track 01** | **TunicChain-Sovereign** *(Flagship)* | Autonomous ZK Water, SONEDE/GDA Aquifer & Agricultural Cooperative Network for Interior Governorates |
-| **Track 02** | **PharmaSovereign-TN** | Autonomous ZK Drug Authenticity, PCT Cold-Chain Telemetry & Anti-Shortage Protocol |
-| **Track 03** | **TuniRemit-DAO** | Autonomous Diaspora Remittance-to-Capital Swarm & Regional Micro-Syndicate Engine |
-| **Track 04** | **Baladiya-Trust** | Participatory Municipal Budgeting, Quadratic Funding & Geo-Verified Public Works Engine |
-| **Track 05** | **Tunihara-MedGuard** | Predictive CNAM Subsidized Chronic-Care Medication Guard & Epidemiological Forecaster |
-| **Track 06** | **TuniSkill-DID** | Autonomous University-to-Industry Skills-Mismatch Auditor & W3C Verifiable Credential Marketplace |
-| **Track 07** | **SolarSouk-STEG** | Autonomous Agrivoltaic & Rooftop Solar Micro-Grid Balancing & ZK Carbon-Credit Cooperative |
-| **Track 08** | **SoukElFallah-FairTrade** | Autonomous Olive-Oil, Dates & Cereal Anti-Speculation, Price-Stabilization & Export Traceability |
-
-## 🗓️ Structured 4-Week Engineering Roadmap (Nov 10 – Dec 8, 2026)
-
-- **Week 1 (Nov 10 – Nov 17, 2026) — Multi-Protocol Django 6 Foundation (`REST + GraphQL + gRPC + Auth`):**
-  Initialize PostgreSQL/Redis in `docker-compose.yml`, custom `StakeholderUser` (4 roles), UML Class & Sequence Diagrams, custom `SimpleJWT` endpoints, DRF ViewSets, Strawberry GraphQL with `DataLoader`, and `grpcio` telemetry ingestion.
-- **Week 2 (Nov 18 – Nov 24, 2026) — ML Anomaly Engine, Custom `FastMCP` Server & Modular Skills:**
-  Implement `IsolationForest` + Rolling Statistical Z-Score anomaly detection with Precision/Recall/F1 evaluation, expose domain `@mcp.resource()` and `@mcp.tool()` endpoints via `FastMCP`, and unit-test the 3 modular Agent Skills.
-- **Week 3 (Nov 25 – Dec 1, 2026) — Cyclic `LangGraph` Agent & ZK Solidity Settlement:**
-  Wire the 5-node `LangGraph` state machine with policy self-correction loops, compile and deploy `TuniSovereignLedger.sol` on local Foundry Anvil, and anchor salted SHA-256 / ZK range commitments via `Web3.py`.
-- **Week 4 (Dec 2 – Dec 8, 2026) — Command-Center Dashboard, `n8n` Boundary Automation & Packaging:**
-  Connect the live Governorate Map, Telemetry Charts, Agent Trace Console, and On-Chain Verifier in Streamlit/Web UI, import `workflows/tunisovereign_n8n_boundary_workflow.json`, record the 5–10 min `.mp4` demo video, and submit by **Tuesday, December 8, 2026 at 23:59**.
-
-## 📊 20-Point Evaluation Rubric Summary
-
-| Section | Architectural Component | Points |
-| :--- | :--- | :---: |
-| **1** | **UML Modeling & Architectural Justification** (Class Diagram, Sequence Diagram, Protocol & Agent Comparison Matrices) | **2.50** |
-| **2** | **Django 6 Core, Custom JWT RBAC & Multi-Protocol API Layer** (DRF REST + Strawberry GraphQL `DataLoader` + `gRPC` `proto3`) | **4.00** |
-| **3** | **ML Anomaly Detection & Forecasting Engine** (`IsolationForest` + Z-Score/Forecasting + Precision/Recall/F1 Benchmark) | **2.50** |
-| **4** | **Stateful `LangGraph` Loop, Custom `FastMCP` Server & 3 Modular Agent Skills** | **3.00** |
-| **5** | **Blockchain Smart Contract (`TuniSovereignLedger.sol`) & Zero-Knowledge Privacy Layer** | **1.50** |
-| **6** | **Programmatic Dashboard, Real-Time Streaming, `n8n` Boundary Automation & Docker Reproducibility** | **1.50** |
-| **7** | **Individual Oral Defense, Live Code Walkthrough & Q&A Mastery** | **5.00** |
-| **Total** | **DS2 Capstone Total Score** | **20.00** |
-
-## 📬 Submission Instructions
-
-Send a single compressed archive (`.zip` or `.rar`) to **`homework.isg@gmail.com`** before **Tuesday, December 8, 2026 at 23:59 (Tunis Time)** with the subject line:
-```text
-[DS2 2026-2027 - Track #X] Track Name - [Section: BI1/BI2/BIS1/BIS2] - [Group Number & Members]
+```bash
+cp .env.example .env
 ```
-Your archive must include:
-1. Complete executable source code, `docker-compose.yml`, and `README.md`.
-2. Presentation slides (`.pptx` and `.pdf`) containing your UML diagrams, architecture diagrams, comparison matrices, screenshots, and F1 evaluation metrics.
-3. A 5–10 minute end-to-end demonstration video (`.mp4`).
 
-**Author & Coordinator:** Chaouki Bayoudhi — Higher Institute of Management of Tunis (ISG Tunis), University of Tunis.
+Key variables in `.env`:
+
+| Variable | Purpose |
+| :--- | :--- |
+| `DJANGO_SECRET_KEY` | Django cryptographic signing key |
+| `POSTGRES_PASSWORD` | PostgreSQL password (`db` container exposed on host port `5433` to avoid local `5432` conflicts) |
+| `DEMO_USER_PASSWORD` | Password assigned to the 4 seeded demo accounts |
+| `CNAM_ID_PEPPER` | Secret pepper for one-way `SHA-256` pseudonymization of patient CNAM identifiers |
+| `GRPC_HMAC_SECRET` | Shared secret used to sign and verify `DispensationPacket` gRPC streams |
+| `N8N_INBOUND_TOKEN` | Token authenticating `n8n` scheduled audit calls to `/api/v1/n8n/inbound/` |
+| `LLM_PROVIDER` | `groq` (default, uses `GROQ_API_KEY`), `ollama`, or `none` (offline deterministic mode) |
+| `AGENT_PRIVATE_KEY` | Pre-configured with Foundry Anvil's public local test account `#0` *(local Chain ID `31337` only)* |
+
+### 2. Launch the Complete 10-Service Stack
+
+```bash
+docker compose up -d --build
+```
+
+Verify running services:
+
+| Service | Host Endpoint | Role |
+| :--- | :--- | :--- |
+| `web` | `http://localhost:8000` | Django 6 / Daphne ASGI: REST (`/api/v1/`), JWT (`/api/auth/`), GraphQL (`/graphql/`), SSE (`/events/`), Admin (`/admin/`) |
+| `dashboard` | `http://localhost:8501` | Interactive Streamlit + Plotly Geospatial Command Center |
+| `mcp` | `http://localhost:8001/mcp` | `CNAMQuotaMCP` FastMCP server (Streamable HTTP) |
+| `grpc` | `localhost:50051` | Binary `proto3` `MedGuardService` telemetry ingestion server |
+| `anvil-blockchain` | `http://localhost:8545` | Local Foundry Anvil EVM node (`Chain ID: 31337`, 2s block time) |
+| `n8n-boundary` | `http://localhost:5678` | Self-hosted `n8n` workflow editor & webhook engine |
+| `db` | `localhost:5433` | PostgreSQL 16 (`5432` inside Docker network) |
+| `redis` | `localhost:6379` | Channels SSE pub/sub layer & Celery broker |
+| `celery-worker` / `celery-beat` | *(background)* | Asynchronous ML evaluation & hourly critical-stock audit |
+
+### 3. Seed Demo Data & Deploy Smart Contract on Anvil
+
+Seed the reproducible CNAM network (**12 clinics**, **8 chronic medications**, **96 stocks**, **60 pseudonymized patients**, and **4 role-specific demo accounts**):
+
+```bash
+docker compose exec web python manage.py seed_medguard
+```
+
+Deploy `MedGuardTransferLedger.sol` onto the running Anvil node (writes `CONTRACT_ADDRESS` to `.env`):
+
+```bash
+docker compose exec web python -m contracts.deploy_anvil --write-env
+```
+
+### 4. Explore the Cockpit & Trigger End-to-End Live Telemetry
+
+1. Open **`http://localhost:8501`** and sign in using one of the seeded accounts (password = `DEMO_USER_PASSWORD` from `.env`):
+   - `admin_national` (`NATIONAL_ADMIN`) — Full national access + transfer order approvals
+   - `auditeur_sfax` (`REGIONAL_AUDITOR`) — Full regional audit view (map, stocks, ML anomalies, agent traces, on-chain receipts)
+   - `pharmacien_tunis` (`CLINIC_PHARMACIST`, clinic `TUN-CNAM-01`) — Clinic stock view & dispensation / Darja shortage reporting (regional audit panels restricted by RBAC)
+   - `agent_service` (`AGENT_SERVICE`) — Service account for automated audit queries
+2. Stream realistic multi-day dispensations and labeled shortage/surge anomalies over gRPC (watch the Streamlit cockpit update live via SSE as critical anomalies trigger the LangGraph agent and anchor transfers on Anvil):
+
+```bash
+docker compose exec grpc python -m simulator.realistic_simulator --from-db --clinics KAS-HR-01,GAF-HR-01 --days 25 --end-today
+```
+
+Or run a quick 1,000-packet HMAC ingestion & tampered-signature rejection check:
+
+```bash
+docker compose exec grpc python -m simulator.minimal_client --from-db --count 1000 --bad 4
+```
+
+---
+
+## API & Protocol Endpoints
+
+Import the ready-to-use Postman / Bruno collection from **[`docs/postman/tunihara-medguard.postman_collection.json`](docs/postman/tunihara-medguard.postman_collection.json)**.
+
+| Protocol | Endpoint / RPC | Access Policy | Description |
+| :--- | :--- | :--- | :--- |
+| **REST Auth** | `POST /api/auth/register/` | Public | Registers a `CLINIC_PHARMACIST` (privileged roles cannot be self-assigned) |
+| **REST Auth** | `POST /api/auth/login/` · `refresh/` · `GET me/` | Public / JWT | Issues SimpleJWT tokens carrying custom RBAC, governorate, clinic & wallet claims |
+| **REST v1** | `GET/POST /api/v1/clinics/` · `medications/` · `stocks/` | Read: Auth · Write: National Admin | Reference catalog & inventory (`?critical=true` filters `< 5` days runway) |
+| **REST v1** | `GET/POST /api/v1/dispensations/` | Pharmacist / Auditor | Append-only (`DELETE -> 405`), row-locked stock decrement + post-commit ML check |
+| **REST v1** | `GET /api/v1/anomalies/` · `agent-executions/` · `zk-receipts/` | Auditor / Admin / Agent | Read-only audit feeds filterable by severity, governorate, trigger & verification status |
+| **REST v1** | `POST /api/v1/transfer-orders/{id}/approve/` | National Admin | Transitions a `PROPOSED` inter-clinic transfer order to `APPROVED` (`409` on replay) |
+| **REST v1** | `POST /api/v1/darja-intent/` | Clinic Pharmacist | Parses Tunisian Darja/French shortage message and executes the LangGraph transfer loop |
+| **REST v1** | `POST /api/v1/n8n/inbound/` | `X-N8N-Token` | Constant-time token-verified endpoint for `n8n` scheduled critical-stock audits |
+| **GraphQL** | `POST /graphql/` | JWT + Field RBAC | Nested read-only queries (`clinics`, `clinic`, `medications`, `anomalies`) with zero N+1 SQL |
+| **SSE** | `GET /events/` | Open (ID-only) | Live `text/event-stream` emitting `anomaly`, `agent`, and `receipt` creation events |
+| **gRPC** | `MedGuardService/StreamDispensation` (`:50051`) | `HMAC-SHA256` | Client-streaming binary ingestion returning `IngestAck` + triggered `agent_thread_id` |
+| **gRPC** | `MedGuardService/EvaluateClinicShortage` (`:50051`) | Unary RPC | Returns real-time stock level, 14-day runway, and shortage severity |
+
+---
+
+## Testing & Validation
+
+The repository includes **173 automated tests** (**169 Python/Django integration & unit tests** + **4 Solidity Foundry smart-contract tests**) covering RBAC permissions, REST status codes, GraphQL constant-query-count (anti-N+1) guarantees, ASGI SSE streaming, gRPC HMAC rejection, ML anomaly thresholds & F1 evaluation, FastMCP tools, cyclic LangGraph quota self-correction & PostgreSQL checkpointing, live Anvil Web3 calldata privacy checks, and `n8n` workflow graph integrity.
+
+### Run the Full Python Test Suite (`169 tests`)
+
+```bash
+docker compose exec web python scripts/gen_proto.py
+docker compose exec web pytest -q
+```
+
+### Run Solidity Smart Contract Tests via Foundry (`4 tests`)
+
+```bash
+docker run --rm --entrypoint forge -v "${PWD}:/app" -w /app ghcr.io/foundry-rs/foundry:latest test -vv
+```
+
+### Regenerate the ML Evaluation Report & Confusion Matrices
+
+```bash
+docker compose exec web python manage.py evaluate_detector
+```
+
+---
+
+## Security & Privacy Model
+
+- **Zero Secrets in Version Control:** Every secret, password, token, and API key is loaded exclusively from environment variables (`.env`, excluded via `.gitignore`).
+- **Patient Pseudonymization:** Raw CNAM patient numbers are never persisted; only peppered hashes (`SHA-256(CNAM_ID_PEPPER || raw_id)`) exist in PostgreSQL, and `Patient` / `Prescription` models are completely omitted from GraphQL.
+- **Zero Medical Cleartext On-Chain or on Webhooks:** Both `contracts/ledger_client.py` and `backend/tunisovereign_core/n8n_boundary.py` strip medication codes, patient hashes, diagnoses, and cryptographic salts before emitting transactions or webhook payloads—enforced by automated calldata and payload assertions.
+- **Constant-Time Authentication:** Both gRPC telemetry signatures (`GRPC_HMAC_SECRET`) and `n8n` inbound tokens (`N8N_INBOUND_TOKEN`) use `hmac.compare_digest` to prevent timing side-channels.
+
+---
+
+## Contributors & Academic Context
+
+Developed as the **Track 05 (Tunihara-MedGuard)** Capstone Engineering Project for the course ***AI Engineering and Software Architecture in the Era of AI and AI Agents*** (3rd Year Licence in Business Intelligence & Business Information Systems, Academic Year 2026–2027) at the **Higher Institute of Management of Tunis (ISG Tunis) — University of Tunis**.
+
+### Engineering Team
+
+- **Nedhir Souissi** ([@souissi-nedhir](https://github.com/souissi-nedhir)) — UML Domain & Sequence Architecture, Solidity `MedGuardTransferLedger.sol` Smart Contract & Foundry Suite, Web3.py Salted SHA-256 Commitment Client, and `n8n` Boundary Workflows & Django Integration
+- **Yassine Hsairi** — Strawberry GraphQL Schema & Zero-N+1 Optimizer, Django Channels ASGI SSE (`/events/`) & Celery Periodic Audits, Streamlit + Plotly Geospatial Command Center, and Docker Compose Orchestration
+- **Lobna Habachi** — Contract-First `proto3` gRPC Ingestion Service (`HMAC-SHA256`), Reproducible Tunisian Multi-Governorate Simulator, Hybrid ML Anomaly Detection & Forecasting Engine, Precision/Recall/F1 Evaluation Harness, and gRPC-to-Agent Bridge
+- **Abderrahmen Ben Naya** — `CNAMQuotaMCP` FastMCP Server (Streamable HTTP), Modular Track 5 Agent Skills (`BaseAgentSkill`), and Stateful Cyclic `LangGraph` Agent (`AsyncPostgresSaver` & Groq/Ollama Fallback)
+
+**Academic Supervisor & Starter Architecture Author:** Prof. Chaouki Bayoudhi (*ISG Tunis, University of Tunis*).
+
+---
+
+## License
+
+Released under the [MIT License](LICENSE).
